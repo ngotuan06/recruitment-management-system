@@ -1,26 +1,6 @@
--- ============================================================================
--- MODULE ĐỘC LẬP 1 — NGUYỄN ĐÌNH PHÚC (MSSV: 2452999)
--- MỤC 2.3: 2 STORED PROCEDURES TRUY VẤN DỮ LIỆU (CHỈ CHỨA CÂU LỆNH SELECT)
--- Database: recruitment_db (20 bảng chuẩn theo Final.drawio — sql_base/01_schema_chot.sql)
--- Lệnh tự kiểm thử độc lập (chạy trong thư mục chot_nhom2):
---   powershell -ExecutionPolicy Bypass -File .\run_member_sql.ps1 -Member m1_phuc
--- ============================================================================
-
 USE recruitment_db;
-
 DELIMITER $$
 
--- ============================================================================
--- 2.3.1 sp_SearchJobPostings
--- Yêu cầu đề bài (task.docx Mục 2.3 & 3.2):
---   - Chỉ chứa câu lệnh SELECT, nối >= 2 bảng (khuyến nghị nối JOB_POSTING,
---     COMPANY, JOB_IN_CATEGORY, JOB_CATEGORY, JOB_SKILL, SKILL).
---   - Liên kết trực tiếp tới bảng JOB_POSTING của Mục 2.1.
---   - Có mệnh đề WHERE lọc theo tham số đầu vào (p_Keyword, p_CategoryID,
---     p_Location, p_JobLevel, p_EmploymentType, p_MinSalary, p_Status)
---     và mệnh đề ORDER BY (p_SortBy: 'newest', 'salary_desc', 'salary_asc', 'applicants_desc').
---   - Giữ nguyên chữ ký 8 tham số IN và tên 19 cột trả về bên dưới để ráp vào Màn hình 3.2.
--- ============================================================================
 DROP PROCEDURE IF EXISTS sp_SearchJobPostings$$
 CREATE PROCEDURE sp_SearchJobPostings(
     IN p_Keyword        VARCHAR(150),
@@ -33,43 +13,43 @@ CREATE PROCEDURE sp_SearchJobPostings(
     IN p_SortBy         VARCHAR(30)
 )
 BEGIN
-    -- TODO (Phúc - 2452999): Hoàn thiện JOIN >= 2 bảng + WHERE theo 7 bộ lọc + GROUP BY + ORDER BY
+    SET p_Keyword        = IF(TRIM(COALESCE(p_Keyword, '')) = '', NULL, TRIM(p_Keyword));
+    SET p_Location       = IF(TRIM(COALESCE(p_Location, '')) = '', NULL, TRIM(p_Location));
+    SET p_JobLevel       = IF(TRIM(COALESCE(p_JobLevel, '')) = '', NULL, TRIM(p_JobLevel));
+    SET p_EmploymentType = IF(TRIM(COALESCE(p_EmploymentType, '')) = '', NULL, TRIM(p_EmploymentType));
+    SET p_Status         = IF(TRIM(COALESCE(p_Status, '')) = '' OR UPPER(TRIM(p_Status)) = 'ALL', NULL, TRIM(p_Status));
+    SET p_SortBy         = IF(TRIM(COALESCE(p_SortBy, '')) = '', 'newest', TRIM(p_SortBy));
+
     SELECT
-        jp.JobID,
-        jp.Title,
-        jp.JobLevel,
-        jp.SalaryMin,
-        jp.SalaryMax,
-        jp.IsNegotiable,
-        jp.EmploymentType,
-        jp.WorkingHours,
-        jp.Work_Address,
-        jp.Posted_Date,
-        jp.Status,
-        jp.Applicant_Count,
-        jp.CompanyID,
-        jp.EmployerID,
-        c.Company_Name,
-        c.LogoURL,
+        jp.JobID, jp.Title, jp.JobLevel, jp.SalaryMin, jp.SalaryMax, jp.IsNegotiable,
+        jp.EmploymentType, jp.WorkingHours, jp.Work_Address, jp.Posted_Date, jp.Status,
+        jp.Applicant_Count, jp.CompanyID, jp.EmployerID, c.Company_Name, c.LogoURL,
         c.VerifiedStatus AS CompanyVerifiedStatus,
-        NULL AS Categories,
-        NULL AS RequiredSkills
+        (SELECT GROUP_CONCAT(DISTINCT cat_sub.CategoryName SEPARATOR ', ')
+         FROM JOB_IN_CATEGORY jic_sub
+         JOIN JOB_CATEGORY cat_sub ON jic_sub.CategoryID = cat_sub.CategoryID
+         WHERE jic_sub.JobID = jp.JobID) AS Categories,
+        (SELECT GROUP_CONCAT(DISTINCT s_sub.SkillName ORDER BY s_sub.SkillName SEPARATOR ', ')
+         FROM JOB_SKILL js_sub
+         JOIN SKILL s_sub ON js_sub.SkillID = s_sub.SkillID
+         WHERE js_sub.JobID = jp.JobID) AS RequiredSkills
     FROM JOB_POSTING jp
     INNER JOIN COMPANY c ON jp.CompanyID = c.CompanyID
-    WHERE 1 = 1
-    ORDER BY jp.Posted_Date DESC, jp.JobID DESC;
+    WHERE 
+        (p_Status IS NULL OR jp.Status = p_Status)
+        AND (p_Keyword IS NULL OR jp.Title LIKE CONCAT('%', p_Keyword, '%') OR c.Company_Name LIKE CONCAT('%', p_Keyword, '%'))
+        AND (p_CategoryID IS NULL OR EXISTS (SELECT 1 FROM JOB_IN_CATEGORY jic_c WHERE jic_c.JobID = jp.JobID AND jic_c.CategoryID = p_CategoryID))
+        AND (p_Location IS NULL OR jp.Work_Address LIKE CONCAT('%', p_Location, '%') OR c.City LIKE CONCAT('%', p_Location, '%'))
+        AND (p_JobLevel IS NULL OR jp.JobLevel = p_JobLevel)
+        AND (p_EmploymentType IS NULL OR jp.EmploymentType = p_EmploymentType)
+        AND (p_MinSalary IS NULL OR jp.IsNegotiable = 1 OR jp.SalaryMax >= p_MinSalary)
+    ORDER BY
+        CASE WHEN p_SortBy = 'salary_desc' THEN jp.SalaryMax END DESC,
+        CASE WHEN p_SortBy = 'salary_asc'  THEN jp.SalaryMin END ASC,
+        CASE WHEN p_SortBy = 'newest' OR p_SortBy IS NULL THEN jp.Posted_Date END DESC,
+        jp.JobID DESC;
 END$$
 
--- ============================================================================
--- 2.3.2 sp_GetCompanyRecruitmentAnalytics
--- Yêu cầu đề bài (task.docx Mục 2.3 & 3.3):
---   - Chỉ chứa câu lệnh SELECT, nối >= 2 bảng (COMPANY, INDUSTRY, JOB_POSTING, APPLICATION).
---   - Bắt buộc có đủ: Aggregate functions (COUNT, SUM, AVG, MAX) + WHERE + GROUP BY + HAVING + ORDER BY.
---   - LƯU Ý CHỐNG NHÂN BẢN DÒNG (1:N join fan-out): Gom số đơn theo từng JobID bằng CTE
---     (WITH job_app_stats AS (...)) trước khi LEFT JOIN vào JOB_POSTING để AVG(jp.SalaryMax)
---     không bị tính sai khi 1 tin có nhiều đơn ứng tuyển!
---   - Giữ nguyên chữ ký 6 tham số IN và tên 11 cột trả về bên dưới để ráp vào Màn hình 3.3.
--- ============================================================================
 DROP PROCEDURE IF EXISTS sp_GetCompanyRecruitmentAnalytics$$
 CREATE PROCEDURE sp_GetCompanyRecruitmentAnalytics(
     IN p_IndustryID      INT,
@@ -80,31 +60,49 @@ CREATE PROCEDURE sp_GetCompanyRecruitmentAnalytics(
     IN p_SortBy          VARCHAR(30)
 )
 BEGIN
-    -- TODO (Phúc - 2452999): Hoàn thiện CTE + JOIN + Aggregate + WHERE + GROUP BY + HAVING + ORDER BY
+    SET p_MinJobs         = COALESCE(p_MinJobs, 0);
+    SET p_MinApplications = COALESCE(p_MinApplications, 0);
+    SET p_SortBy          = IF(TRIM(COALESCE(p_SortBy, '')) = '', 'total_jobs_desc', TRIM(p_SortBy));
+
+    WITH job_app_stats AS (
+        SELECT JobID, COUNT(*) AS ValidAppCount,
+               SUM(CASE WHEN Status IN ('Offered', 'Accepted') THEN 1 ELSE 0 END) AS OfferedOrAcceptedCount
+        FROM APPLICATION WHERE Status <> 'Withdrawn' GROUP BY JobID
+    )
     SELECT
-        c.CompanyID,
-        c.Company_Name,
-        c.City,
-        ind.IndustryName AS MainIndustry,
-        c.Open_Positions,
-        c.Follower_Count,
+        c.CompanyID, c.Company_Name, c.City, ind.IndustryName AS MainIndustry, c.Open_Positions, c.Follower_Count,
         COUNT(jp.JobID) AS TotalJobsInPeriod,
-        0 AS TotalApplications,
-        0 AS OfferedOrAcceptedCount,
+        COALESCE(SUM(jas.ValidAppCount), 0) AS TotalApplications,
+        COALESCE(SUM(jas.OfferedOrAcceptedCount), 0) AS OfferedOrAcceptedCount,
         ROUND(COALESCE(AVG(jp.SalaryMax), 0), 2) AS AvgMaxSalary,
         COALESCE(MAX(jp.SalaryMax), 0) AS HighestMaxSalary
     FROM COMPANY c
     INNER JOIN INDUSTRY ind ON c.MainIndustryID = ind.IndustryID
     INNER JOIN JOB_POSTING jp ON c.CompanyID = jp.CompanyID
+    LEFT JOIN job_app_stats jas ON jp.JobID = jas.JobID
+    WHERE (p_IndustryID IS NULL OR c.MainIndustryID = p_IndustryID)
+      AND (p_PostedFrom IS NULL OR DATE(jp.Posted_Date) >= p_PostedFrom)
+      AND (p_PostedTo IS NULL OR DATE(jp.Posted_Date) <= p_PostedTo)
     GROUP BY c.CompanyID, c.Company_Name, c.City, ind.IndustryName, c.Open_Positions, c.Follower_Count
-    HAVING COUNT(jp.JobID) >= COALESCE(p_MinJobs, 0)
-    ORDER BY c.CompanyID ASC;
+    HAVING COUNT(jp.JobID) >= p_MinJobs AND COALESCE(SUM(jas.ValidAppCount), 0) >= p_MinApplications
+    ORDER BY
+        CASE WHEN p_SortBy = 'total_applications' THEN COALESCE(SUM(jas.ValidAppCount), 0) END DESC,
+        CASE WHEN p_SortBy = 'total_jobs_desc' OR p_SortBy IS NULL THEN COUNT(jp.JobID) END DESC,
+        c.CompanyID ASC;
 END$$
 
+DROP PROCEDURE IF EXISTS sp_Test_m1_phuc$$
+CREATE PROCEDURE sp_Test_m1_phuc()
+BEGIN
+    DECLARE has_error INT DEFAULT 0;
+    DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET has_error = 1;
+    CALL sp_SearchJobPostings('Python', NULL, NULL, NULL, NULL, NULL, 'Active', 'newest');
+    CALL sp_GetCompanyRecruitmentAnalytics(NULL, NULL, NULL, 1, 0, 'total_jobs_desc');
+    IF has_error = 0 THEN
+        SELECT '[OK] Completed target m1_phuc cleanly on recruitment_db.' AS Status;
+    ELSE
+        SELECT '[FAIL] Error occurred during m1_phuc test.' AS Status;
+    END IF;
+END$$
 DELIMITER ;
-
--- ============================================================================
--- CÂU LỆNH CALL DEMO KHI THUYẾT TRÌNH MỤC 2.3
--- ============================================================================
-CALL sp_SearchJobPostings('Python', NULL, NULL, NULL, NULL, NULL, 'Active', 'newest');
-CALL sp_GetCompanyRecruitmentAnalytics(NULL, NULL, NULL, 1, 0, 'total_applications');
+CALL sp_Test_m1_phuc();
